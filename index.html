@@ -597,7 +597,9 @@ function App() {
     // O bucket de fotos é privado — guardamos só o caminho do arquivo.
     // A URL para exibir é assinada na hora, só para o dono logado (ver assinarFotos()).
     let fotoPath = null;
-    if (reg.foto_arquivo && supabase && !semFoto) {
+    // Loja de teste da landing: qualquer pessoa usa, então a foto não é guardada.
+    const ehDemo = slugQR === 'demonstracao';
+    if (reg.foto_arquivo && supabase && !semFoto && !ehDemo) {
       if (fotoEnviadaRef.current.arquivo === reg.foto_arquivo) {
         // Mesma foto já enviada numa tentativa anterior (ex.: o registro falhou
         // depois do upload) — reaproveita em vez de subir outra cópia.
@@ -640,7 +642,7 @@ function App() {
       });
       if (error) { notificar('Erro ao salvar: ' + error.message, 'erro'); setIsUploading(false); return; }
       setIsUploading(false);
-      notificar('Perda registrada com sucesso!', 'sucesso');
+      notificar(ehDemo ? 'Teste concluído. Na sua loja, este registro apareceria no painel com a foto.' : 'Perda registrada com sucesso!', 'sucesso');
       resetFlow();
       setFuncUser(null); setView('qr_select_user');
       return;

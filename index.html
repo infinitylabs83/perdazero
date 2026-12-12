@@ -578,6 +578,22 @@ function App() {
   // ==========================================
   // SALVAR REGISTRO DE PERDA (funciona com ou sem login)
   // ==========================================
+  // Reduz a foto da perda antes do envio (de ~2 MB para ~150 KB).
+  // Se o navegador não conseguir ler a imagem, envia o arquivo original.
+  const reduzirFoto = async (arquivo) => {
+    try {
+      const bmp = await createImageBitmap(arquivo, { imageOrientation: 'from-image' });
+      const escala = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+      const tela = document.createElement('canvas');
+      tela.width = Math.round(bmp.width * escala);
+      tela.height = Math.round(bmp.height * escala);
+      tela.getContext('2d').drawImage(bmp, 0, 0, tela.width, tela.height);
+      const blob = await new Promise(r => tela.toBlob(r, 'image/jpeg', 0.75));
+      if (blob && blob.size < arquivo.size) return { corpo: blob, ext: 'jpg' };
+    } catch (e) {}
+    return { corpo: arquivo, ext: arquivo.name.split('.').pop() };
+  };
+
   const finalizarRegistro = async (responsavel, semFoto = false) => {
     setIsUploading(true);
     const lojaAtual = lojaQR || lojas.find(l => l.id === parseInt(filtroLoja)) || lojas[0];
@@ -605,9 +621,9 @@ function App() {
         // depois do upload) — reaproveita em vez de subir outra cópia.
         fotoPath = fotoEnviadaRef.current.caminho;
       } else {
-        const ext = reg.foto_arquivo.name.split('.').pop();
+        const { corpo, ext } = await reduzirFoto(reg.foto_arquivo);
         const fname = `${contaId}/${Date.now()}.${ext}`;
-        const { error: upErr } = await supabase.storage.from('fotos_perdas').upload(fname, reg.foto_arquivo);
+        const { error: upErr } = await supabase.storage.from('fotos_perdas').upload(fname, corpo, { contentType: corpo.type || 'image/jpeg' });
         if (upErr) {
           // Antes, uma falha aqui era silenciosa: o registro saía sem foto e
           // ninguém percebia. Agora pergunta antes de seguir sem a evidência.
@@ -2045,6 +2061,17 @@ function App() {
             const pct = totalPrej > 0 ? Math.round((topMotivo?.[1]||0)/totalPrej*100) : 0;
             const porProd = {}; dadosCompletos.forEach(i => { porProd[i.prod]=(porProd[i.prod]||0)+(parseFloat(i.qtd)||0); });
             const topProd = Object.entries(porProd).sort((a,b)=>b[1]-a[1])[0];
+            const porItem = {};
+            dadosCompletos.forEach(i => {
+              const it = porItem[i.prod] || (porItem[i.prod] = { total: 0, motivos: {} });
+              it.total += (i.custo_total || 0);
+              it.motivos[i.motivo] = (it.motivos[i.motivo] || 0) + (i.custo_total || 0);
+            });
+            const itens = Object.entries(porItem).sort((a,b) => b[1].total - a[1].total).slice(0,3)
+              .map(([item, d]) => {
+                const [motivo, valor] = Object.entries(d.motivos).sort((a,b) => b[1]-a[1])[0];
+                return { item, motivo, total: d.total, pct: d.total > 0 ? Math.round(valor / d.total * 100) : 0 };
+              });
             return (
               <div className="bg-slate-900 rounded-2xl p-4 border border-slate-700">
                 <p className="text-brand text-xs font-bold tracking-widest uppercase mb-3">Insights do Período</p>
@@ -2054,6 +2081,15 @@ function App() {
                   {topLoja && <div className="flex justify-between items-center gap-4"><span className="text-slate-400 text-sm">Loja com mais perda</span><div className="text-right"><span className="text-white text-sm font-bold block">{topLoja[0]}</span><span className="text-red-400 text-xs font-bold">{fmt(topLoja[1])}</span></div></div>}
                   {topMotivo && totalPrej > 0 && <div className="flex justify-between items-center gap-4"><span className="text-slate-400 text-sm">Principal motivo</span><div className="text-right"><span className="text-white text-sm font-bold block">{topMotivo[0]}</span><span className="text-yellow-400 text-xs font-bold">{pct}% do prejuízo</span></div></div>}
                   {topProd && <div className="flex justify-between items-center gap-4"><span className="text-slate-400 text-sm">Produto mais descartado</span><div className="text-right"><span className="text-white text-sm font-bold block">{topProd[0]}</span><span className="text-brand text-xs font-bold">{topProd[1].toFixed(1)} un</span></div></div>}
+                </div>
+                <p className="text-brand text-xs font-bold tracking-widest uppercase mt-5 mb-3">Por que cada item se perde</p>
+                <div className="space-y-3 lg:max-w-sm">
+                  {itens.map(x => (
+                    <div key={x.item} className="flex justify-between items-center gap-4">
+                      <span className="text-white text-sm font-bold">{x.item}</span>
+                      <div className="text-right"><span className="text-slate-300 text-sm block">{x.motivo}</span><span className="text-slate-500 text-xs">{x.pct}% da perda do item · {fmt(x.total)}</span></div>
+                    </div>
+                  ))}
                 </div>
               </div>
             );
@@ -2755,7 +2791,9 @@ function App() {
 // TELA DE AUTH — componente separado
 // ==========================================
 function TelaAuth({ supabase }) {
-  const [modo, setModo] = useState('login');
+  const conviteDaUrl = new URLSearchParams(window.location.search).get('convite') || '';
+  const [modo, setModo] = useState(conviteDaUrl ? 'cadastro' : 'login');
+  const [convite, setConvite] = useState(conviteDaUrl.toUpperCase());
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [nome, setNome] = useState('');
@@ -2779,9 +2817,18 @@ function TelaAuth({ supabase }) {
       setErro('Preencha todos os campos. Senha mínimo 6 caracteres.'); return;
     }
     setLoading(true); setErro('');
+    const avisoConvite = {
+      inexistente: 'Código de convite não encontrado. Confira e tente de novo.',
+      usado: 'Esse código de convite já foi usado.',
+      outro_email: 'Esse código de convite é para outro e-mail.'
+    };
+    const { data: situacao } = await supabase.rpc('convite_disponivel', { p_codigo: convite, p_email: email });
+    if (situacao && situacao !== 'ok') {
+      setErro(avisoConvite[situacao] || 'Código de convite inválido.'); setLoading(false); return;
+    }
     const { data, error } = await supabase.auth.signUp({
       email, password: senha,
-      options: { data: { nome, nome_rede: nomeRede } }
+      options: { data: { nome, nome_rede: nomeRede, convite } }
     });
     if (error) {
       if (error.message.includes('already registered') || error.message.includes('already been registered')) {
@@ -2863,6 +2910,9 @@ function TelaAuth({ supabase }) {
         <div className="space-y-3">
           {modo === 'cadastro' && (
             <>
+              <input type="text" placeholder="Código de convite (PZ-XXXX-XXXX)" value={convite} onChange={e => setConvite(e.target.value.toUpperCase())}
+                autoCapitalize="characters" spellCheck={false}
+                className="w-full bg-slate-800 border border-slate-700 text-white p-4 rounded-2xl font-medium placeholder:text-slate-500 focus:border-brand focus:outline-none"/>
               <input type="text" placeholder="Nome da sua rede (Ex: Roy's)" value={nomeRede} onChange={e => setNomeRede(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-700 text-white p-4 rounded-2xl font-medium placeholder:text-slate-500 focus:border-brand focus:outline-none"/>
               <input type="text" placeholder="Seu nome" value={nome} onChange={e => setNome(e.target.value)}
@@ -2890,7 +2940,7 @@ function TelaAuth({ supabase }) {
           <button onClick={modo==='login'?handleLogin:handleCadastro}
             disabled={loading||!email||!senha}
             className={`w-full py-4 rounded-2xl font-bold text-white text-lg transition-all mt-2 ${loading||!email||!senha?'bg-slate-700 text-slate-500':'bg-brand shadow-lg active:scale-95'}`}>
-            {loading ? 'Aguarde...' : modo==='login' ? 'Entrar no Painel' : 'Começar 20 dias grátis →'}
+            {loading ? 'Aguarde...' : modo==='login' ? 'Entrar no Painel' : 'Criar minha conta →'}
           </button>
 
           {modo === 'login' && (
@@ -2903,7 +2953,7 @@ function TelaAuth({ supabase }) {
 
         {modo === 'cadastro' && (
           <p className="text-slate-600 text-xs text-center mt-6">
-            20 dias grátis, sem cartão. Após o trial, planos a partir de R$ 49/mês.
+            Acesso por convite. 3 meses grátis, sem cartão.
           </p>
         )}
       </div>
